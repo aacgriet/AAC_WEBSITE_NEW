@@ -83,7 +83,9 @@ import {
   FaDatabase,
   FaTachometerAlt,
   FaTrophy,
-  FaBullhorn
+  FaBullhorn,
+  FaCheck,
+  FaTimes
 } from 'react-icons/fa';
 
 // Form components
@@ -106,6 +108,7 @@ const AdminDashboard = () => {
   const [formType, setFormType] = useState('add');
   const [showAchievementsForm, setShowAchievementsForm] = useState(false);
   const [editingAchievementId, setEditingAchievementId] = useState(null);
+  const [approvalFilter, setApprovalFilter] = useState('all'); // 'all', 'pending', 'published'
   
   // Delete All Modal State
   const [deleteAllModal, setDeleteAllModal] = useState({
@@ -129,7 +132,8 @@ const AdminDashboard = () => {
     isLoading: achievementsLoading, 
     addItem: addAchievement, 
     updateItem: updateAchievement, 
-    deleteItem: deleteAchievement 
+    deleteItem: deleteAchievement,
+    refresh: refreshAchievements 
   } = useDatabase('achievements');
 
   // Database hooks for all collections
@@ -304,6 +308,53 @@ const AdminDashboard = () => {
     const dbHook = getDBHook(activeSection);
     if (dbHook) {
       await dbHook.deleteItem(itemId);
+    }
+  };
+
+  // Handle approve pending achievement
+  const handleApproveAchievement = async (item) => {
+    try {
+      const response = await fetch('/api/achievements/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: item.id || item._id,
+          action: 'accept',
+          sheetRowNumber: item.sheetRowNumber
+        })
+      });
+      if (response.ok) {
+        if (refreshAchievements) refreshAchievements();
+      }
+    } catch (err) {
+      console.error('Error approving achievement:', err);
+    }
+  };
+
+  // Handle reject pending achievement
+  const handleRejectAchievement = async (item) => {
+    const reason = window.prompt('Enter rejection reason to email the student and delete from Google Sheet:', 'Image is unclear or details are incomplete.');
+    if (!reason) return;
+
+    try {
+      const response = await fetch('/api/achievements/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: item.id || item._id,
+          action: 'reject',
+          sheetRowNumber: item.sheetRowNumber,
+          studentEmail: item.studentEmail,
+          studentName: Array.isArray(item.names) ? item.names[0] : 'Student',
+          title: item.title,
+          reason
+        })
+      });
+      if (response.ok) {
+        if (refreshAchievements) refreshAchievements();
+      }
+    } catch (err) {
+      console.error('Error rejecting achievement:', err);
     }
   };
 
@@ -573,7 +624,19 @@ const AdminDashboard = () => {
     const dbHook = getDBHook(activeSection);
     if (!dbHook) return null;
 
-    const data = dbHook.data;
+    let data = dbHook.data || [];
+    const pendingCount = activeSection === 'achievements' 
+      ? data.filter(item => item?.status === 'pending').length 
+      : 0;
+
+    if (activeSection === 'achievements') {
+      if (approvalFilter === 'pending') {
+        data = data.filter(item => item?.status === 'pending');
+      } else if (approvalFilter === 'published') {
+        data = data.filter(item => item?.status !== 'pending');
+      }
+    }
+
     const currentStat = getStats().find(s => s.section === activeSection);
 
     return (
@@ -629,11 +692,46 @@ const AdminDashboard = () => {
           </div>
         </div>
 
-        {/* Results Counter */}
-        <div className="mb-8">
+        {/* Results Counter & Filter Tabs */}
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
           <p className="text-lg text-gray-400">
             Showing <span className="text-white font-medium">{data.length}</span> total {activeSection}
           </p>
+
+          {activeSection === 'achievements' && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => setApprovalFilter('all')}
+                className={`px-4 py-2 rounded-xl text-sm font-medium transition-all ${
+                  approvalFilter === 'all'
+                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20'
+                    : 'bg-white/5 text-gray-400 hover:bg-white/10'
+                }`}
+              >
+                All ({dbHook.data?.length || 0})
+              </button>
+              <button
+                onClick={() => setApprovalFilter('pending')}
+                className={`px-4 py-2 rounded-xl text-sm font-medium transition-all flex items-center gap-2 ${
+                  approvalFilter === 'pending'
+                    ? 'bg-amber-500 text-black font-semibold shadow-lg shadow-amber-500/20'
+                    : 'bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20'
+                }`}
+              >
+                ⏳ Pending Review ({pendingCount})
+              </button>
+              <button
+                onClick={() => setApprovalFilter('published')}
+                className={`px-4 py-2 rounded-xl text-sm font-medium transition-all ${
+                  approvalFilter === 'published'
+                    ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-500/20'
+                    : 'bg-white/5 text-gray-400 hover:bg-white/10'
+                }`}
+              >
+                ✓ Published ({(dbHook.data?.length || 0) - pendingCount})
+              </button>
+            </div>
+          )}
         </div>
 
         {data.length === 0 ? (
@@ -668,6 +766,9 @@ const AdminDashboard = () => {
                       Category/Type
                     </th>
                     <th className="px-6 py-4 text-left text-xs font-medium text-gray-300 uppercase tracking-wider">
+                      Approval Status
+                    </th>
+                    <th className="px-6 py-4 text-left text-xs font-medium text-gray-300 uppercase tracking-wider">
                       Date
                     </th>
                     <th className="px-6 py-4 text-right text-xs font-medium text-gray-300 uppercase tracking-wider">
@@ -696,8 +797,23 @@ const AdminDashboard = () => {
                         <span className="px-3 py-1.5 bg-blue-500/20 text-blue-300 rounded-lg text-xs font-medium border border-blue-500/30">
                           {activeSection === 'announcements' 
                             ? (item.isActive ? 'Active' : 'Inactive') 
-                            : (item.categories || item.category || item.status || 'Uncategorized')}
+                            : (item.categories || item.category || 'General')}
                         </span>
+                      </td>
+                      <td className="px-6 py-4">
+                        {item.status === 'pending' ? (
+                          <span className="px-3 py-1.5 bg-amber-500/20 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-semibold animate-pulse flex items-center gap-1.5 w-fit">
+                            ⏳ Pending Review
+                          </span>
+                        ) : item.status === 'published' || !item.status ? (
+                          <span className="px-3 py-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-lg text-xs font-semibold flex items-center gap-1.5 w-fit">
+                            ✓ Published
+                          </span>
+                        ) : (
+                          <span className="px-3 py-1.5 bg-gray-500/20 text-gray-300 border border-gray-500/30 rounded-lg text-xs font-medium w-fit">
+                            {item.status}
+                          </span>
+                        )}
                       </td>
                       <td className="px-6 py-4 text-sm text-gray-400">
                         {item.publishedAt ? new Date(item.publishedAt).toLocaleDateString() :
@@ -708,7 +824,25 @@ const AdminDashboard = () => {
                          'No date'}
                       </td>
                       <td className="px-6 py-4 text-right text-sm font-medium">
-                        <div className="flex justify-end gap-3">
+                        <div className="flex justify-end gap-3 items-center">
+                          {activeSection === 'achievements' && item.status === 'pending' && (
+                            <>
+                              <button
+                                onClick={() => handleApproveAchievement(item)}
+                                className="px-2.5 py-1 bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 rounded border border-emerald-500/40 text-xs flex items-center gap-1 transition-all"
+                                title="Approve & Publish to Website"
+                              >
+                                <FaCheck /> Approve
+                              </button>
+                              <button
+                                onClick={() => handleRejectAchievement(item)}
+                                className="px-2.5 py-1 bg-rose-600/30 hover:bg-rose-600/50 text-rose-300 rounded border border-rose-500/40 text-xs flex items-center gap-1 transition-all"
+                                title="Reject, Notify Student & Delete from Sheet"
+                              >
+                                <FaTimes /> Reject
+                              </button>
+                            </>
+                          )}
                           <button
                             onClick={() => handleEditItem(item)}
                             className="text-indigo-400 hover:text-indigo-300 transition-colors hover:scale-110 duration-200"
